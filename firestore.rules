@@ -1,0 +1,184 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function verifiedGoogle() {
+      return request.auth != null &&
+        request.auth.token.firebase.sign_in_provider == 'google.com' &&
+        request.auth.token.email_verified == true && request.auth.token.email is string;
+    }
+
+    function membership() {
+      return get(/databases/$(database)/documents/members/$(request.auth.uid)).data;
+    }
+
+    function member() {
+      return verifiedGoogle() && membership().email == request.auth.token.email &&
+        membership().role in ['ADMIN', 'CONTENT_MANAGER'];
+    }
+
+    function admin() {
+      return member() && membership().role == 'ADMIN';
+    }
+
+    function shortText(value, limit) {
+      return value is string && value.size() <= limit;
+    }
+
+    function timeZone(value) {
+      return value in ['Europe/Berlin', 'Asia/Beirut'];
+    }
+
+    match /members/{uid} {
+      // A verified Google account may check only its own enrollment document.
+      allow get: if verifiedGoogle() && request.auth.uid == uid &&
+        (resource == null || resource.data.email == request.auth.token.email);
+    }
+
+    match /preferences/{uid} {
+      allow get: if member() && uid == request.auth.uid;
+      allow create, update: if member() && uid == request.auth.uid &&
+        request.resource.data.keys().hasOnly(['theme', 'timeZone', 'updatedAt']) &&
+        request.resource.data.theme in ['light', 'dark'] &&
+        (request.resource.data.timeZone == null || timeZone(request.resource.data.timeZone)) &&
+        request.resource.data.updatedAt == request.time;
+    }
+
+    match /workspace/settings {
+      allow get: if member();
+      allow create: if admin() && validSettings() && request.resource.data.revision == 1;
+      allow update: if admin() && validSettings() && request.resource.data.revision == resource.data.revision + 1;
+
+      function validSettings() {
+        let data = request.resource.data;
+        return data.keys().hasOnly(['defaultTimeZone', 'revision', 'updatedAt']) &&
+          timeZone(data.defaultTimeZone) && data.revision is int && data.updatedAt == request.time;
+      }
+    }
+
+    function eventPath(contentId, revision) {
+      return /databases/$(database)/documents/activity/$(contentId + '_' + string(revision));
+    }
+
+    function hasNewEvent(contentId, revision) {
+      let path = eventPath(contentId, revision);
+      return !exists(path) && getAfter(path).data.actorUid == request.auth.uid;
+    }
+
+    function validMetadata(data) {
+      return data.type in ['VIDEO', 'SHORT'] &&
+        shortText(data.title, 100) && shortText(data.description, 5000) &&
+        shortText(data.language, 32) && shortText(data.playlist, 100) &&
+        shortText(data.notes, 3000) && data.priority in ['LOW', 'NORMAL', 'HIGH'] &&
+        data.thumbnailMode in ['PROVIDED', 'AI_ALLOWED', 'AI_REQUIRES_APPROVAL', 'EXTRACT_FRAME', 'DEFAULT', 'NO_AI'] &&
+        (data.madeForKids == null || data.madeForKids is bool) &&
+        (data.requestedAt == null || data.requestedAt is timestamp);
+    }
+
+    function validContentKeys(data) {
+      let keys = ['id', 'revision', 'type', 'title', 'description', 'language', 'playlist', 'priority',
+        'notes', 'thumbnailMode', 'madeForKids', 'requestedAt', 'media', 'thumbnail', 'thumbnailApprovedAt',
+        'status', 'youtubeVideoId', 'youtubeUrl', 'scheduledAt', 'publishedAt', 'error', 'retryCount',
+        'createdBy', 'createdAt', 'updatedAt'];
+      return data.keys().hasAll(keys) && data.keys().hasOnly(keys);
+    }
+
+    function ready(data) {
+      return data.media is map && data.media.driveFileId is string && data.media.driveFileId.size() > 0 &&
+        (data.type != 'SHORT' || data.media.duration <= 60) &&
+        data.title.matches('(?s).*\\S.*') && data.description.matches('(?s).*\\S.*') &&
+        data.language.matches('(?s).*\\S.*') && data.madeForKids is bool &&
+        (data.thumbnailMode != 'PROVIDED' || data.thumbnail is map);
+    }
+
+    function metadataEdit(before, after, changed) {
+      return (admin() || before.status in ['DRAFT', 'NEEDS_CORRECTION']) &&
+        changed.hasOnly(['type', 'title', 'description', 'language', 'playlist', 'priority', 'notes',
+          'thumbnailMode', 'madeForKids', 'requestedAt', 'thumbnailApprovedAt', 'status', 'error']) &&
+        (changed.hasAny(['thumbnailMode']) ?
+          after.thumbnailApprovedAt == null : !changed.hasAny(['thumbnailApprovedAt'])) &&
+        ((after.status == before.status && after.error == before.error && (after.status != 'READY' || ready(after))) ||
+          (before.status in ['DRAFT', 'NEEDS_CORRECTION'] && after.status == 'READY' &&
+            before.youtubeVideoId == null && after.error == null && ready(after)));
+    }
+
+    function adminOperation(before, after, changed) {
+      return admin() && (
+        (changed.hasOnly(['thumbnailApprovedAt']) && changed.hasAny(['thumbnailApprovedAt']) &&
+          before.thumbnail is map && before.thumbnailApprovedAt == null && after.thumbnailApprovedAt == request.time) ||
+        (changed.hasOnly(['status', 'error', 'retryCount']) && changed.hasAny(['status']) && before.youtubeVideoId == null && (
+          (after.status == 'NEEDS_CORRECTION' &&
+            before.status in ['READY', 'PROCESSING', 'WAITING_FOR_APPROVAL', 'FAILED', 'BLOCKED', 'ON_HOLD'] &&
+            shortText(after.error, 1000) && after.error.matches('(?s).*\\S.*') && after.retryCount == before.retryCount) ||
+          (after.status == 'ON_HOLD' &&
+            before.status in ['READY', 'PROCESSING', 'WAITING_FOR_APPROVAL', 'NEEDS_CORRECTION', 'FAILED', 'BLOCKED'] &&
+            after.error == before.error && after.retryCount == before.retryCount) ||
+          (after.status == 'READY' && before.status in ['WAITING_FOR_APPROVAL', 'FAILED', 'BLOCKED', 'ON_HOLD'] &&
+            after.error == null && ready(after) && after.retryCount == before.retryCount +
+              (before.status in ['FAILED', 'BLOCKED'] ? 1 : 0))
+        ))
+      );
+    }
+
+    match /content/{contentId} {
+      allow read: if member();
+      allow create: if member() && validCreate(request.resource.data);
+      allow update: if member() && validUpdate(resource.data, request.resource.data);
+      allow delete: if admin() && hasNewEvent(contentId, resource.data.revision + 1);
+
+      function validCreate(data) {
+        return contentId.matches('[a-zA-Z0-9-]{1,80}') &&
+          validContentKeys(data) && validMetadata(data) && data.id == contentId &&
+          data.revision is int && data.revision == 1 && data.createdBy == request.auth.uid &&
+          data.createdAt == request.time && data.updatedAt == request.time &&
+          data.status == 'DRAFT' && data.media == null && data.thumbnail == null &&
+          data.thumbnailApprovedAt == null && data.youtubeVideoId == null && data.youtubeUrl == null &&
+          data.scheduledAt == null && data.publishedAt == null && data.error == null &&
+          data.retryCount is int && data.retryCount == 0 && hasNewEvent(contentId, 1);
+      }
+
+      function validUpdate(before, after) {
+        let changed = after.diff(before).affectedKeys().difference(['revision', 'updatedAt'].toSet());
+        return validContentKeys(after) && validMetadata(after) &&
+          after.revision is int && after.revision == before.revision + 1 && after.updatedAt == request.time &&
+          (metadataEdit(before, after, changed) || adminOperation(before, after, changed)) &&
+          hasNewEvent(contentId, after.revision);
+      }
+    }
+
+    match /activity/{eventId} {
+      allow read: if member();
+      allow create: if member() && validEvent(request.resource.data);
+
+      function validEvent(data) {
+        return data.keys().hasOnly(['actorUid', 'actorRole', 'contentId', 'revision', 'title', 'action', 'detail', 'status', 'at']) &&
+          data.actorUid == request.auth.uid && data.actorRole == membership().role && data.at == request.time &&
+          (data.action == 'Status changed' || data.status == null) &&
+          data.contentId is string && data.contentId.matches('[a-zA-Z0-9-]{1,80}') &&
+          data.revision is int && data.revision > 0 && eventId == data.contentId + '_' + string(data.revision) &&
+          eventMatchesContent(data, /databases/$(database)/documents/content/$(data.contentId));
+      }
+
+      function eventMatchesContent(data, path) {
+        return existsAfter(path) ? eventMatchesWrite(data, path, getAfter(path).data) :
+          admin() && exists(path) && data.action == 'Deleted submission' && data.detail == null &&
+          data.revision == get(path).data.revision + 1 && data.title == get(path).data.title;
+      }
+
+      function eventMatchesWrite(data, path, after) {
+        return after.updatedAt == request.time && data.revision == after.revision && data.title == after.title &&
+          (!exists(path) ? data.action == 'Created draft' && data.detail == null :
+            after.revision == get(path).data.revision + 1 && eventMatchesUpdate(data, get(path).data, after));
+      }
+
+      function eventMatchesUpdate(data, before, after) {
+        return after.status != before.status ?
+          ((data.action == 'Submitted for publishing' && before.status in ['DRAFT', 'NEEDS_CORRECTION'] &&
+            after.status == 'READY' && data.detail == null) ||
+            (admin() && data.action == 'Status changed' && data.status == after.status && !(before.status in ['DRAFT', 'NEEDS_CORRECTION'] && after.status == 'READY') &&
+              data.detail == (after.status == 'NEEDS_CORRECTION' ? after.error : null))) :
+          data.detail == null && (after.thumbnailApprovedAt != null && after.thumbnailApprovedAt != before.thumbnailApprovedAt ?
+            data.action == 'Approved thumbnail' : data.action == 'Updated content');
+      }
+    }
+  }
+}

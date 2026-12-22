@@ -1,0 +1,40 @@
+{
+  "name": "youtube-publishing-cockpit",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": "^22.13.0 || ^24.0.0 || >=26.0.0"
+  },
+  "scripts": {
+    "dev": "npm run dev -w @cockpit/web --",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "vitest run",
+    "build": "npm run build -w @cockpit/web",
+    "preview": "npm run preview -w @cockpit/web --",
+    "emulators": "firebase emulators:start --project demo-cockpit --only auth,firestore",
+    "test:rules": "firebase emulators:exec --project demo-cockpit --only firestore \"vitest run tests/firestore.rules.test.ts\"",
+    "security:check": "node scripts/security-check.mjs"
+  },
+  "overrides": {
+    "archiver-utils": { "glob": "14.0.9" },
+    "exegesis": { "glob": "14.0.9" }
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "@types/node": "^24.0.0",
+    "eslint": "^10.17.0",
+    "firebase": "^13.5.1",
+    "firebase-tools": "^16.0.1",
+    "globals": "^17.15.1",
+    "typescript": "^6.0.3",
+    "typescript-eslint": "^8.77.0",
+    "vitest": "^5.1.2"
+  }
+}

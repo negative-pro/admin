@@ -1,0 +1,36 @@
+title = "Publishing Cockpit public repository policy"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "cockpit-personal-email"
+description = "Email address in public repository material"
+regex = '''(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b'''
+[[rules.allowlists]]
+description = "Reserved test domains and public GitHub commit aliases"
+regexes = ['''(?i)@(?:example\.(?:com|org|net|test)|[A-Z0-9.-]+\.example|users\.noreply\.github\.com)$''']
+
+[[rules]]
+id = "cockpit-local-home"
+description = "Absolute local home-directory path"
+regex = '''(?i)(?:/Users/|/home/|[A-Z]:[\\/](?:Users|Documents and Settings)[\\/])[A-Z0-9_.-]+'''
+
+[[rules]]
+id = "cockpit-firebase-app"
+description = "Project-specific Firebase app identifier or default service hostname"
+regex = '''(?i)(?:\b1:[0-9]+:web:[a-f0-9]{12,}\b|\b[a-z0-9][a-z0-9-]+\.(?:firebaseapp\.com|firebasestorage\.app|firebaseio\.com)\b)'''
+[[rules.allowlists]]
+description = "Synthetic emulator identifier and documentation placeholder"
+regexes = ['''(?i)^(?:demo-cockpit\.firebaseapp\.com|project_id\.firebaseapp\.com|1:123456789:web:0123456789abcdef)$''']
+
+[[rules]]
+id = "cockpit-firebase-uid"
+description = "Firebase UID in an explicit user identity field"
+regex = '''(?i)\b(?:uid|localId|userId|createdBy)["']?\s*[:=]\s*["']([a-z0-9]{28})["']'''
+secretGroup = 1
+
+[[rules]]
+id = "cockpit-drive-reference"
+description = "Google Drive file URL or explicit file identifier"
+regex = '''(?i)(?:https?://(?:drive\.google\.com/(?:file/d/|drive/(?:u/[0-9]+/)?folders/|(?:open|uc)\?id=)|docs\.google\.com/(?:document|spreadsheets|presentation)/d/)[a-z0-9_-]{15,}|\b(?:driveFileId|thumbnailDriveFileId)["']?\s*[:=]\s*["'][a-z0-9_-]{20,}["'])'''
